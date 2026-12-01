@@ -21,7 +21,7 @@ from agent.credential_pool import (
 from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
-from hermes_cli.auth_zai_kimi import KEY_ROUTED_BASE_URL_RESOLVERS
+from hermes_cli.auth_zai_kimi import KEY_ROUTED_BASE_URL_RESOLVERS, configured_model_base_url
 from hermes_cli.auth_plugin_providers import (
     canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
 from hermes_constants import OPENROUTER_BASE_URL
@@ -137,8 +137,9 @@ def _provider_base_url(provider: str, api_key: str = "") -> str:
     pconfig = PROVIDER_REGISTRY.get(provider)
     if pconfig is None:
         return ""
+    from hermes_cli.config import load_config_readonly
     resolve = KEY_ROUTED_BASE_URL_RESOLVERS.get(provider)
-    if resolve is None or not api_key:
+    if resolve is None or not api_key or configured_model_base_url(provider, load_config_readonly):
         return pconfig.inference_base_url
     return resolve(api_key, pconfig.inference_base_url, auth_mod.provider_env_base_url(pconfig))
 

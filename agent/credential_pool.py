@@ -2880,7 +2880,7 @@ def load_pool(provider: str) -> CredentialPool:
         for payload in raw_entries
     )
     entries = [PooledCredential.from_dict(provider, payload) for payload in raw_entries]
-    repair_kimi_pool_base_urls(provider, entries)
+    repair_kimi_pool_base_urls(provider, entries, _load_config_safe)
     raw_needs_auth_normalization = any(
         isinstance(payload, dict)
         and _normalize_pool_auth_type(
