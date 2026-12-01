@@ -32,7 +32,7 @@ from agent.credential_persistence import (
 )
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth_oauth_grants import owned_profile_reads_root_state, uses_single_use_refresh_grants
-from hermes_cli.auth_zai_kimi import KEY_ROUTED_BASE_URL_RESOLVERS, repair_kimi_pool_base_urls
+from hermes_cli.auth_zai_kimi import KEY_ROUTED_BASE_URL_RESOLVERS, configured_model_base_url, repair_kimi_pool_base_urls
 from hermes_cli.auth import (
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     PROVIDER_REGISTRY,
@@ -2779,6 +2779,8 @@ def _seed_from_env(provider: str, entries: list[PooledCredential]) -> tuple[bool
     env_vars = _env_key_var_candidates(env_vars, entries)
 
     resolve_base_url = KEY_ROUTED_BASE_URL_RESOLVERS.get(provider)
+    if provider == "kimi-coding-cn" and configured_model_base_url(provider, _load_config_safe):
+        resolve_base_url = None  # a China env row at the registry default is what model.base_url proxies
     for env_var in env_vars:
         token = get_env_prefer_dotenv(env_var)
         if not token:
