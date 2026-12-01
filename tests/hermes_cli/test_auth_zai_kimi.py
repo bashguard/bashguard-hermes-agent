@@ -32,6 +32,7 @@ class _Resp:
     ("zai", "id.codingplan", "", "https://api.z.ai/api/coding/paas/v4"),
     # model.base_url proxies rows left at the registry default, so the default is kept.
     ("kimi-coding", "sk-kimi-test", "https://kimi-proxy.example/v1", "https://api.moonshot.ai/v1"),
+    ("kimi-coding", "sk-kimi-test", "https://api.moonshot.ai/v1", "https://api.kimi.com/coding"),
 ])
 def test_auth_add_stores_the_endpoint_the_key_works_on(hermes_home, monkeypatch, provider, api_key, model_base_url, expected):
     if model_base_url:
@@ -58,6 +59,8 @@ _PROXY = "https://kimi-proxy.example/v1"
     ("kimi-coding-cn", "sk-kimi-test", "https://api.moonshot.cn/v1", "", "https://api.kimi.com/coding"),
     ("kimi-coding", "sk-kimi-test", _PROXY, "", _PROXY),
     ("kimi-coding", "sk-kimi-test", "https://api.moonshot.ai/v1", _PROXY, _PROXY),
+    # The model picker saves the registry default; that is no proxy.
+    ("kimi-coding", "sk-kimi-test", "https://api.moonshot.ai/v1", "https://api.moonshot.ai/v1", "https://api.kimi.com/coding"),
     ("kimi-coding", "legacy-moonshot-key", "https://api.moonshot.ai/v1", "", "https://api.moonshot.ai/v1"),
 ])
 def test_runtime_routes_pool_rows_stamped_with_the_registry_default(

@@ -162,11 +162,16 @@ KEY_ROUTED_BASE_URL_RESOLVERS = {
 
 
 def configured_model_base_url(provider: str, load_config: Callable[[], Optional[dict]]) -> str:
-    """``model.base_url`` when ``model.provider`` is *provider*, else "". Runtime sends a row still at
-    the registry default to that URL (a proxy), so key routing must leave such rows at the default."""
+    """``model.base_url`` when ``model.provider`` is *provider* and it is not the registry default,
+    else "". Runtime sends a row still at the registry default to that URL (a proxy), so key routing
+    must leave such rows at the default; a saved registry default is no proxy (the model picker
+    writes Moonshot's URL) and must not pin an ``sk-kimi-`` key there."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
     from hermes_cli.runtime_provider import _config_base_url_for_provider
     model_cfg = (load_config() or {}).get("model")
-    return _config_base_url_for_provider(model_cfg, provider) if isinstance(model_cfg, dict) else ""
+    configured = _config_base_url_for_provider(model_cfg, provider) if isinstance(model_cfg, dict) else ""
+    pconfig = PROVIDER_REGISTRY.get(provider)
+    return "" if pconfig and configured == pconfig.inference_base_url.rstrip("/") else configured
 
 
 def repair_kimi_pool_base_urls(provider: str, entries: list, load_config: Callable[[], Optional[dict]]) -> None:
