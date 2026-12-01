@@ -77,14 +77,20 @@ def test_runtime_routes_pool_rows_stamped_with_the_registry_default(
     assert (runtime["api_key"], runtime["base_url"].rstrip("/")) == (api_key, expected)
 
 
-@pytest.mark.parametrize(("model_base_url", "expected"), [(_PROXY, _PROXY), ("", "https://api.kimi.com/coding")])
-def test_env_seeded_china_key_keeps_the_configured_model_proxy(hermes_home, monkeypatch, model_base_url, expected):
-    """KIMI_CN_API_KEY under an explicit model.base_url stays proxied, as before key routing;
+@pytest.mark.parametrize(("provider", "env_var", "model_base_url", "expected"), [
+    ("kimi-coding-cn", "KIMI_CN_API_KEY", _PROXY, _PROXY),
+    ("kimi-coding-cn", "KIMI_CN_API_KEY", "", "https://api.kimi.com/coding"),
+    ("kimi-coding", "KIMI_API_KEY", _PROXY, _PROXY),
+    ("kimi-coding", "KIMI_API_KEY", "", "https://api.kimi.com/coding"),
+])
+def test_env_seeded_kimi_key_keeps_the_configured_model_proxy(
+        hermes_home, monkeypatch, provider, env_var, model_base_url, expected):
+    """A Kimi env key under an explicit model.base_url stays proxied, as before key routing;
     without one the key goes to the endpoint it works on."""
-    monkeypatch.setenv("KIMI_CN_API_KEY", "sk-kimi-test")
-    model = {"provider": "kimi-coding-cn", "default": "kimi-for-coding", "base_url": model_base_url}
+    monkeypatch.setenv(env_var, "sk-kimi-test")
+    model = {"provider": provider, "default": "kimi-for-coding", "base_url": model_base_url}
     (hermes_home / "config.yaml").write_text(json.dumps({"model": model}), encoding="utf-8")
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
-    runtime = resolve_runtime_provider(requested="kimi-coding-cn")
+    runtime = resolve_runtime_provider(requested=provider)
     assert (runtime["api_key"], runtime["base_url"].rstrip("/")) == ("sk-kimi-test", expected)

@@ -174,6 +174,18 @@ def configured_model_base_url(provider: str, load_config: Callable[[], Optional[
     return "" if pconfig and configured == pconfig.inference_base_url.rstrip("/") else configured
 
 
+def env_key_base_url_resolver(provider: str, load_config: Callable[[], Optional[dict]]) -> Optional[Callable]:
+    """The resolver env seeding routes *provider*'s keys through, or None to keep the registry default.
+
+    A Kimi env row (either region) left at the default is what an explicit ``model.base_url`` proxies,
+    so routing it by key while one is configured would bypass the proxy.
+    """
+    resolve = KEY_ROUTED_BASE_URL_RESOLVERS.get(provider)
+    if resolve is _resolve_kimi_base_url and configured_model_base_url(provider, load_config):
+        return None
+    return resolve
+
+
 def repair_kimi_pool_base_urls(provider: str, entries: list, load_config: Callable[[], Optional[dict]]) -> None:
     """Re-route Kimi pool rows still stamped with the registry default (or no URL) by their key.
 
