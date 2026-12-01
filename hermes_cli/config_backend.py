@@ -172,6 +172,18 @@ class ConfigValueError(ConfigWriteError):
         super().__init__(message, code=code)
 
 
+def user_config_ignored() -> bool:
+    """Whether this process runs with ``--ignore-user-config`` (``HERMES_IGNORE_USER_CONFIG=1``):
+    its loaders serve the defaults and managed scope instead of the profile's config.yaml."""
+    return os.environ.get("HERMES_IGNORE_USER_CONFIG") == "1"
+
+
+class IgnoredUserConfig(dict):
+    """What ``load_config`` serves while :func:`user_config_ignored`. Written back as is it would
+    reset every key the user chose, so a save lands only what the caller changed on the live file
+    (``config_worker_save.rebase_ignored``). A dict subclass so copies keep the mark."""
+
+
 def drop_other_access(path: Path) -> None:
     """Strip world bits from a just-written config file (#59726).
 

@@ -218,6 +218,81 @@ class TestSharedDefaults:
 
 
 
+_USER_FILE = """# mine
+delegation:
+  max_iterations: 7
+display:
+  skin: ares
+mcp_servers:
+  notes:
+    command: notes-mcp
+"""
+
+
+class TestIgnoreUserConfigInSharedLoaders:
+    """``--ignore-user-config`` is a property of the process: every config loader serves the code
+    defaults, and a save of what it served lands only the caller's edit on the user's file."""
+
+    @pytest.fixture
+    def home(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text(_USER_FILE, encoding="utf-8")
+        monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+        return tmp_path
+
+    def test_every_loader_skips_the_user_file(self, home):
+        from agent.subagents.config import _load_config as delegation_config
+        from hermes_cli.config import load_config, load_config_readonly, read_raw_config
+        from hermes_cli.config_effective import load_user_config_effective
+
+        for loaded in (load_config(), load_config_readonly()):
+            assert loaded["delegation"]["max_iterations"] == _default("delegation", "max_iterations")
+            assert loaded["display"]["skin"] == _default("display", "skin")
+            assert "notes" not in (loaded.get("mcp_servers") or {})
+        assert read_raw_config()["delegation"]["max_iterations"] == 7  # the write-back view is the file
+        assert "delegation" not in load_user_config_effective()
+        assert delegation_config()["max_iterations"] == _default("delegation", "max_iterations")
+
+    @pytest.mark.parametrize("write", ["save_config", "atomic_config_replace"])
+    def test_a_save_of_the_served_view_lands_only_the_edit(self, home, write):
+        import hermes_yaml as yaml
+        from hermes_cli import config as config_mod
+
+        cfg = config_mod.load_config()
+        cfg["display"]["compact"] = True
+        if write == "save_config":
+            config_mod.save_config(cfg)
+        else:
+            config_mod.atomic_config_replace(home / "config.yaml", cfg)
+
+        saved = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+        assert saved["delegation"]["max_iterations"] == 7
+        assert saved["display"] == {"skin": "ares", "compact": True}
+        assert saved["mcp_servers"] == {"notes": {"command": "notes-mcp"}}
+
+    def test_a_provider_switch_clears_the_files_stale_endpoint(self, home):
+        """Write-back read-modify-replace callers (``read_raw_config`` -> ``atomic_config_replace``)
+        still edit the file itself, so their deletions land."""
+        import hermes_yaml as yaml
+        from hermes_cli.auth import _update_config_for_provider
+
+        (home / "config.yaml").write_text(
+            "model:\n  provider: custom\n  base_url: http://old.example/v1\n  api_key: sk-old\n", encoding="utf-8")
+        _update_config_for_provider("openrouter", "https://openrouter.ai/api/v1")
+        saved = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["model"]
+        assert saved["provider"] == "openrouter"
+        assert saved["base_url"] == "https://openrouter.ai/api/v1"
+        assert "api_key" not in saved
+
+    def test_migrations_leave_the_ignored_file_alone(self, home):
+        from hermes_cli.config import migrate_config
+
+        before = (home / "config.yaml").read_bytes()
+        results = migrate_config(interactive=False, quiet=True)
+        assert (home / "config.yaml").read_bytes() == before
+        assert results.get("failed_step") is None
+
+
 @pytest.mark.parametrize("limit,label", [(19, "19"), (None, "unlimited")])
 def test_classic_config_renders_the_resolved_budget(capsys, limit, label):
     from datetime import datetime

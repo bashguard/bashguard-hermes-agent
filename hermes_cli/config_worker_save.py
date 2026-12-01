@@ -5,6 +5,10 @@ A managed worker binds its session's creation-time config (``agent.safe_worker_p
 (an ``always`` approval, a connector enable) must land only what it changed on the LIVE file:
 writing the whole snapshot back would revert every profile edit made since the session was
 created. Outside a frozen worker this is ``save_config``'s ordinary ``merge_existing`` handling.
+
+``--ignore-user-config`` gives the whole process the same shape: ``load_config`` serves the defaults
+instead of the profile file (``config_backend.IgnoredUserConfig``), and a save of that view lands
+only the caller's edit on the live file.
 """
 
 from __future__ import annotations
@@ -12,15 +16,43 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from hermes_cli.config_backend import IgnoredUserConfig
+
+
+def merge_partial_save(raw: dict, override: dict) -> dict:
+    """Merge *override* over *raw* for partial ``save_config`` writes.
+    Omitted top-level sections are preserved; shared dict sections deep-merge so one nested key
+    can change without dropping siblings on disk. Key REMOVALS are not supported here —
+    migrations go through ``_persist_migration`` with a full ``read_raw_config()`` dict."""
+    from hermes_cli.config import _deep_merge
+
+    result = copy.deepcopy(override)
+    for key, value in raw.items():
+        if key not in result:
+            result[key] = copy.deepcopy(value)
+        elif isinstance(result.get(key), dict) and isinstance(value, dict):
+            result[key] = _deep_merge(value, result[key])
+    return result
+
+
+def rebase_ignored(config: IgnoredUserConfig, live_raw: dict[str, Any]) -> dict[str, Any]:
+    """*live_raw* with only what the caller changed from the view it was served (against a fresh
+    load: a key the managed scope owns is stripped on save, whatever its value at load time)."""
+    from hermes_cli import config as _config
+
+    return _three_way(live_raw or {}, dict(config), _config.load_config(), {})
+
 
 def rebase_for_save(config: dict[str, Any], live_raw: dict[str, Any], merge_existing: bool) -> dict[str, Any]:
     from hermes_cli import config as _config
 
+    if isinstance(config, IgnoredUserConfig):
+        return rebase_ignored(config, live_raw)
     snapshot = _config._worker_config_snapshot()
     if snapshot is not None:
         return _three_way(live_raw or {}, config, _config.load_config(), _frozen_for_deletion(snapshot))
     if merge_existing and live_raw:
-        return _config._merge_partial_save(live_raw, config)
+        return merge_partial_save(live_raw, config)
     return config
 
 
