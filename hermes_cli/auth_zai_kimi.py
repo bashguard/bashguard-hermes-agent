@@ -186,23 +186,30 @@ def env_key_base_url_resolver(provider: str, load_config: Callable[[], Optional[
     return resolve
 
 
-def repair_kimi_pool_base_urls(provider: str, entries: list, load_config: Callable[[], Optional[dict]]) -> None:
-    """Re-route Kimi pool rows still stamped with the registry default (or no URL) by their key.
+def repair_key_routed_pool_base_urls(provider: str, entries: list, load_config: Callable[[], Optional[dict]]) -> None:
+    """Re-route pool rows whose stored URL is only a snapshot of key routing, by their key, on load.
 
-    Rows written before key routing existed, or by ``hermes auth add``, keep Moonshot's URL forever,
-    and ``sk-kimi-`` keys 401 there (#5908). Any other stored URL is the user's choice and stays, and
-    so does the default while ``model.base_url`` routes it. Z.AI rows need a network probe: not here.
+    Kimi rows written before key routing existed, or by ``hermes auth add``, keep Moonshot's URL
+    forever, and ``sk-kimi-`` keys 401 there (#5908). A Z.AI row stored at the registry default or a
+    generic endpoint may be a fallback picked while the Coding Plan endpoint was down; re-resolving
+    lets the detection cache decide when to probe again instead of pinning the wallet-billed
+    endpoint. A Coding Plan pick is a verdict and is kept, so it costs no probe. Any other stored URL
+    is the user's choice and stays, and so does the default while ``model.base_url`` routes it.
     """
     from hermes_cli.auth import PROVIDER_REGISTRY, provider_env_base_url
     pconfig = PROVIDER_REGISTRY.get(provider)
-    if pconfig is None or KEY_ROUTED_BASE_URL_RESOLVERS.get(provider) is not _resolve_kimi_base_url:
+    resolve = KEY_ROUTED_BASE_URL_RESOLVERS.get(provider)
+    if pconfig is None or resolve is None:
         return
     default_url = pconfig.inference_base_url
-    stale = [e for e in entries if e.access_token and str(e.base_url or "").rstrip("/") in {"", default_url.rstrip("/")}]
+    routed = {"", default_url.rstrip("/")}
+    if resolve is _resolve_zai_base_url:
+        routed |= {ep[1].rstrip("/") for ep in ZAI_ENDPOINTS if not ep[0].startswith("coding-")}
+    stale = [e for e in entries if e.access_token and str(e.base_url or "").rstrip("/") in routed]
     if not stale or configured_model_base_url(provider, load_config):
         return
     for entry in stale:
-        entry.base_url = _resolve_kimi_base_url(entry.access_token, default_url, provider_env_base_url(pconfig))
+        entry.base_url = resolve(entry.access_token, entry.base_url or default_url, provider_env_base_url(pconfig))
 
 
 def _normalize_lmstudio_runtime_base_url(base_url: str) -> str:

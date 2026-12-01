@@ -62,9 +62,17 @@ _PROXY = "https://kimi-proxy.example/v1"
     # The model picker saves the registry default; that is no proxy.
     ("kimi-coding", "sk-kimi-test", "https://api.moonshot.ai/v1", "https://api.moonshot.ai/v1", "https://api.kimi.com/coding"),
     ("kimi-coding", "legacy-moonshot-key", "https://api.moonshot.ai/v1", "", "https://api.moonshot.ai/v1"),
+    # A Z.AI row stored at a generic endpoint (e.g. added during a Coding Plan outage) is no verdict.
+    ("zai", "id.codingplan", "https://api.z.ai/api/paas/v4", "", "https://api.z.ai/api/coding/paas/v4"),
+    ("zai", "id.codingplan", "https://open.bigmodel.cn/api/paas/v4", "", "https://api.z.ai/api/coding/paas/v4"),
+    ("zai", "id.codingplan", _PROXY, "", _PROXY),
 ])
 def test_runtime_routes_pool_rows_stamped_with_the_registry_default(
-        hermes_home, provider, api_key, stored, model_base_url, expected):
+        hermes_home, monkeypatch, provider, api_key, stored, model_base_url, expected):
+    import hermes_cli.auth_zai_kimi as zai_kimi
+    monkeypatch.setattr(zai_kimi, "_zai_probe_failed_until", {})
+    monkeypatch.setattr(zai_kimi.httpx, "post",
+                        lambda url, **_kw: _Resp(200 if url.startswith("https://api.z.ai/api/coding/") else 429))
     row = {"id": "row1", "label": "old", "auth_type": "api_key", "priority": 0, "source": "manual",
            "access_token": api_key, "base_url": stored}
     store = json.dumps({"version": 1, "credential_pool": {provider: [row]}})

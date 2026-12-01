@@ -32,7 +32,7 @@ from agent.credential_persistence import (
 )
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth_oauth_grants import owned_profile_reads_root_state, uses_single_use_refresh_grants
-from hermes_cli.auth_zai_kimi import env_key_base_url_resolver, repair_kimi_pool_base_urls
+from hermes_cli.auth_zai_kimi import env_key_base_url_resolver, repair_key_routed_pool_base_urls
 from hermes_cli.auth import (
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     PROVIDER_REGISTRY,
@@ -2880,7 +2880,7 @@ def load_pool(provider: str) -> CredentialPool:
         for payload in raw_entries
     )
     entries = [PooledCredential.from_dict(provider, payload) for payload in raw_entries]
-    repair_kimi_pool_base_urls(provider, entries, _load_config_safe)
+    repair_key_routed_pool_base_urls(provider, entries, _load_config_safe)
     raw_needs_auth_normalization = any(
         isinstance(payload, dict)
         and _normalize_pool_auth_type(
