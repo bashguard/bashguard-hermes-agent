@@ -403,6 +403,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 | `tools.approval_floors` | `approval.floors` |
 | `tools.approval_prompt` | `approval.prompt` |
 | `tools.approval_smart` | `approval.smart` |
+| `tools.arg_coercion` | `tools.calls` |
 | `tools.async_delegation` | `agent.subagents.background` |
 | `tools.bot_desktop` and its submodules | `bots.desktop` |
 | `tools.bot_live_delivery` | `bots.live_delivery` |
@@ -455,6 +456,8 @@ Some names moved out of a module that stays. Pinned catalog plugins import them 
 | Name | Old module | Module now |
 |---|---|---|
 | `_platform_default_toolset` | `hermes_cli.tools_config` | `tools.toolsets` |
+| `get_tool_definitions` | `model_tools` | `tools.schemas` |
+| `handle_function_call` | `model_tools` | `tools.calls` |
 
 These modules are internal under both names: neither is on the published plugin API, and a name inside one can change in any release. The old module and name spellings follow the same window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried.
 

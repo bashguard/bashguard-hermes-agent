@@ -75,6 +75,8 @@ MOVES: dict[str, str] = {
     # plugins import them. tools.tool_search comes first because path guards judge a file by its first key.
     "tools.tool_search": "tools.deferral",
     "tools.tool_search_validation": "tools.deferral",
+    # A pinned catalog plugin imports it.
+    "tools.arg_coercion": "tools.calls",
     # Pinned catalog plugins import these (plugin guide § Moved modules kept for pinned catalog plugins).
     "tools.approval_detection": "approval.detection.patterns",
     "tools.approval_floors": "approval.floors",
