@@ -3824,6 +3824,7 @@ export const ruOverrides = {
   prompts: {
     gatewayDisconnected: 'Шлюз Hermes не подключён',
     sudoSendFailed: 'Не удалось отправить пароль sudo',
+    sudoRequestClosed: 'Команда больше не ждёт пароль. Запустите её снова.',
     secretSendFailed: 'Не удалось отправить секрет',
     sudoTitle: 'Пароль администратора',
     sudoDesc:

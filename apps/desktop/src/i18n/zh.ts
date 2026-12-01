@@ -4631,6 +4631,7 @@ export const zhOverrides = {
   prompts: {
     gatewayDisconnected: 'Hermes 网关未连接',
     sudoSendFailed: '无法发送 sudo 密码',
+    sudoRequestClosed: '命令已不再等待密码。请再运行一次。',
     secretSendFailed: '无法发送密钥',
     sudoTitle: '管理员密码',
     sudoDesc: '输入 sudo 密码前，请先检查命令。密码会发送给执行命令的 agent，并在本次会话中缓存。',
