@@ -227,6 +227,101 @@ _VENDOR_SLUG_PROVIDERS = {
 }
 
 
+def _provider_has_credentials(runtime_provider: str) -> bool:
+    """Only API-key providers in PROVIDER_REGISTRY, plus openrouter, are checked; OAuth/SDK/custom providers have
+    their own checks elsewhere. Each answer is the runtime's own lookup: openrouter (absent from the registry)
+    through auto-detection's env-key / sk-or- OPENAI_API_KEY / credential-pool check, the rest through
+    ``provider_has_credentials`` (env and .env keys, auth status, credential pool), so a ``hermes auth add``
+    key counts."""
+    from hermes_cli.auth import PROVIDER_REGISTRY, _openrouter_auto_detected
+    from hermes_cli.config import get_env_value
+    from hermes_cli.models_detect import provider_has_credentials
+    if runtime_provider == "openrouter":
+        return _openrouter_auto_detected(lambda name: str(get_env_value(name) or ""))
+    pconfig = PROVIDER_REGISTRY.get(runtime_provider)
+    if pconfig and getattr(pconfig, "auth_type", "") == "api_key":
+        return provider_has_credentials(runtime_provider)
+    return True
+
+
+def _validate_model_config(config_path, issues: list) -> None:
+    """Validate model.provider / model.default against the provider registry (raw file)."""
+    # Detect stale root-level model keys (known bug source — PR #4329)
+    from hermes_cli.config import read_user_config_raw
+    cfg = read_user_config_raw(config_path)
+    model_section = cfg.get("model") or {}
+    provider_raw = (model_section.get("provider") or "").strip()
+    provider = provider_raw.lower()
+    default_model = (model_section.get("default") or model_section.get("model") or "").strip()
+    known_providers, custom_providers, resolve_auth, normalize, resolve_full = _known_provider_ids(cfg)
+    valid_provider_ids = set(known_providers)
+    accept = {provider} if provider else set()
+    for known_provider in known_providers if normalize is not None else ():
+        try:
+            valid_provider_ids.add(normalize(known_provider))
+        except Exception:
+            continue
+    runtime_provider = catalog_provider = provider
+    if provider and provider not in {"auto", "custom"}:
+        if resolve_auth is not None:
+            try:
+                runtime_provider = resolve_auth(provider)
+                accept.add(runtime_provider)
+            except Exception:
+                runtime_provider = provider
+        if resolve_full is not None:
+            provider_def = resolve_full(provider, cfg.get("providers"), custom_providers)
+            catalog_provider = provider_def.id if provider_def is not None else None
+            accept.update({catalog_provider} - {None})
+    if provider and provider != "auto" and (catalog_provider is None or (known_providers and not (accept & valid_provider_ids))):
+        known_list = ", ".join(sorted(known_providers)) if known_providers else "(unavailable)"
+        _fail_and_issue(f"model.provider '{provider_raw}' is not a recognised provider", f"(known: {known_list})",
+                        f"model.provider '{provider_raw}' is unknown. Valid providers: {known_list}. "
+                        f"Fix: run 'hermes config set model.provider <valid_provider>'", issues)
+    policy_id = str(runtime_provider or catalog_provider or "").strip().lower()
+    accepts_vendor_slug = policy_id in _VENDOR_SLUG_PROVIDERS or policy_id == "custom" or policy_id.startswith("custom:")
+    # openai-api pointed at a non-OpenAI endpoint (local router, proxy) is an aggregator in all but name:
+    # the router owns the model namespace, so vendor/model slugs are the correct IDs there.
+    model_base_url = str(model_section.get("base_url") or "").strip()
+    if policy_id == "openai-api" and model_base_url:
+        from utils import base_url_host_matches
+        accepts_vendor_slug = accepts_vendor_slug or not base_url_host_matches(model_base_url, "api.openai.com")
+    if default_model and "/" in default_model and policy_id and not accepts_vendor_slug:
+        check_warn(f"model.default '{default_model}' uses a vendor/model slug but provider is '{provider_raw}'",
+                   "(vendor-prefixed slugs belong to aggregators like openrouter)")
+        issues.append(f"model.default '{default_model}' is vendor-prefixed but model.provider is '{provider_raw}'. "
+                      "Either set model.provider to 'openrouter', or drop the vendor prefix.")
+    _warn_builtin_name_owned_by_entry(provider_raw, cfg.get("providers"), issues)
+    if runtime_provider and runtime_provider not in ("auto", "custom"):
+        from hermes_cli.doctor import _DHH
+        with warn_on_error(""):
+            if not _provider_has_credentials(runtime_provider):
+                _fail_and_issue(f"model.provider '{runtime_provider}' is set but no API key is configured",
+                                f"(add it to {_DHH}/.env or run 'hermes setup')",
+                                f"No credentials found for provider '{runtime_provider}'. Run 'hermes setup' or set the provider's "
+                                f"API key in {_DHH}/.env, or switch providers with 'hermes config set model.provider <name>'", issues)
+    with warn_on_error(""):
+        _check_custom_provider_key_env(cfg, provider_raw, issues)
+
+
+def _warn_builtin_name_owned_by_entry(provider_raw: str, providers, issues: list) -> None:
+    """``model.provider`` names a built-in, but a ``providers:`` entry under that key (any case)
+    declares its own base_url: the turn runs on the user's endpoint, not the built-in (#151775)."""
+    with warn_on_error(""):
+        from hermes_cli.providers import custom_provider_slug
+        from hermes_cli.runtime_provider_custom import builtin_name_user_entry
+        owner = builtin_name_user_entry(provider_raw, providers)
+        if owner is None:
+            return
+        slug = custom_provider_slug(owner, owner)
+        url = str(providers[owner].get("base_url") or providers[owner].get("api") or providers[owner].get("url") or "").strip()
+        check_warn(f"model.provider '{provider_raw}' runs on your providers.{owner} endpoint, not the built-in",
+                   f"({url})")
+        issues.append(f"model.provider '{provider_raw}' names a built-in, but providers.{owner} declares its own base_url, "
+                      f"so requests go to {url} (with that entry's credential when it declares one). Run 'hermes config set model.provider "
+                      f"{slug}' to say so explicitly, or remove providers.{owner}.base_url to use the built-in provider.")
+
+
 def _custom_entry_field_reader(cfg: dict, provider: str):
     """``field(name) -> str`` over the raw config entry the runtime routes ``model.provider`` through
     (``named_custom_provider_config_path``: ``providers:`` first, then the legacy list), else None."""
@@ -337,96 +432,6 @@ def _check_custom_provider_key_env(cfg: dict, provider_raw: str, issues: list) -
         f"Custom provider '{provider_raw}' declares key_env: {key_env} but that variable is unset "
         f"and the entry has no inline api_key or key_cmd, so every request will fail with an auth "
         f"error. Set {key_env} in {_DHH}/.env or add api_key to the provider entry.", issues)
-
-
-def _provider_has_credentials(runtime_provider: str) -> bool:
-    """Only API-key providers (and openrouter, which PROVIDER_REGISTRY omits) are checked; OAuth/SDK/custom
-    providers have their own checks elsewhere. The answer is the runtime's own lookup: env and .env keys,
-    the provider's auth status and its credential pool, where a ``hermes auth add`` key lives."""
-    from hermes_cli.auth import PROVIDER_REGISTRY
-    from hermes_cli.models_detect import provider_has_credentials
-    pconfig = PROVIDER_REGISTRY.get(runtime_provider)
-    if runtime_provider != "openrouter" and getattr(pconfig, "auth_type", "") != "api_key":
-        return True
-    return provider_has_credentials(runtime_provider)
-
-
-def _validate_model_config(config_path, issues: list) -> None:
-    """Validate model.provider / model.default against the provider registry (raw file)."""
-    # Detect stale root-level model keys (known bug source — PR #4329)
-    from hermes_cli.config import read_user_config_raw
-    cfg = read_user_config_raw(config_path)
-    model_section = cfg.get("model") or {}
-    provider_raw = (model_section.get("provider") or "").strip()
-    provider = provider_raw.lower()
-    default_model = (model_section.get("default") or model_section.get("model") or "").strip()
-    known_providers, custom_providers, resolve_auth, normalize, resolve_full = _known_provider_ids(cfg)
-    valid_provider_ids = set(known_providers)
-    accept = {provider} if provider else set()
-    for known_provider in known_providers if normalize is not None else ():
-        try:
-            valid_provider_ids.add(normalize(known_provider))
-        except Exception:
-            continue
-    runtime_provider = catalog_provider = provider
-    if provider and provider not in {"auto", "custom"}:
-        if resolve_auth is not None:
-            try:
-                runtime_provider = resolve_auth(provider)
-                accept.add(runtime_provider)
-            except Exception:
-                runtime_provider = provider
-        if resolve_full is not None:
-            provider_def = resolve_full(provider, cfg.get("providers"), custom_providers)
-            catalog_provider = provider_def.id if provider_def is not None else None
-            accept.update({catalog_provider} - {None})
-    if provider and provider != "auto" and (catalog_provider is None or (known_providers and not (accept & valid_provider_ids))):
-        known_list = ", ".join(sorted(known_providers)) if known_providers else "(unavailable)"
-        _fail_and_issue(f"model.provider '{provider_raw}' is not a recognised provider", f"(known: {known_list})",
-                        f"model.provider '{provider_raw}' is unknown. Valid providers: {known_list}. "
-                        f"Fix: run 'hermes config set model.provider <valid_provider>'", issues)
-    policy_id = str(runtime_provider or catalog_provider or "").strip().lower()
-    accepts_vendor_slug = policy_id in _VENDOR_SLUG_PROVIDERS or policy_id == "custom" or policy_id.startswith("custom:")
-    # openai-api pointed at a non-OpenAI endpoint (local router, proxy) is an aggregator in all but name:
-    # the router owns the model namespace, so vendor/model slugs are the correct IDs there.
-    model_base_url = str(model_section.get("base_url") or "").strip()
-    if policy_id == "openai-api" and model_base_url:
-        from utils import base_url_host_matches
-        accepts_vendor_slug = accepts_vendor_slug or not base_url_host_matches(model_base_url, "api.openai.com")
-    if default_model and "/" in default_model and policy_id and not accepts_vendor_slug:
-        check_warn(f"model.default '{default_model}' uses a vendor/model slug but provider is '{provider_raw}'",
-                   "(vendor-prefixed slugs belong to aggregators like openrouter)")
-        issues.append(f"model.default '{default_model}' is vendor-prefixed but model.provider is '{provider_raw}'. "
-                      "Either set model.provider to 'openrouter', or drop the vendor prefix.")
-    _warn_builtin_name_owned_by_entry(provider_raw, cfg.get("providers"), issues)
-    if runtime_provider and runtime_provider not in ("auto", "custom"):
-        from hermes_cli.doctor import _DHH
-        with warn_on_error(""):
-            if not _provider_has_credentials(runtime_provider):
-                _fail_and_issue(f"model.provider '{runtime_provider}' is set but no API key is configured",
-                                f"(add it to {_DHH}/.env or run 'hermes setup')",
-                                f"No credentials found for provider '{runtime_provider}'. Run 'hermes setup' or set the provider's "
-                                f"API key in {_DHH}/.env, or switch providers with 'hermes config set model.provider <name>'", issues)
-    with warn_on_error(""):
-        _check_custom_provider_key_env(cfg, provider_raw, issues)
-
-
-def _warn_builtin_name_owned_by_entry(provider_raw: str, providers, issues: list) -> None:
-    """``model.provider`` names a built-in, but a ``providers:`` entry under that key (any case)
-    declares its own base_url: the turn runs on the user's endpoint, not the built-in (#151775)."""
-    with warn_on_error(""):
-        from hermes_cli.providers import custom_provider_slug
-        from hermes_cli.runtime_provider_custom import builtin_name_user_entry
-        owner = builtin_name_user_entry(provider_raw, providers)
-        if owner is None:
-            return
-        slug = custom_provider_slug(owner, owner)
-        url = str(providers[owner].get("base_url") or providers[owner].get("api") or providers[owner].get("url") or "").strip()
-        check_warn(f"model.provider '{provider_raw}' runs on your providers.{owner} endpoint, not the built-in",
-                   f"({url})")
-        issues.append(f"model.provider '{provider_raw}' names a built-in, but providers.{owner} declares its own base_url, "
-                      f"so requests go to {url} (with that entry's credential when it declares one). Run 'hermes config set model.provider "
-                      f"{slug}' to say so explicitly, or remove providers.{owner}.base_url to use the built-in provider.")
 
 
 def _validate_auxiliary_config(config_path, issues: list) -> None:
