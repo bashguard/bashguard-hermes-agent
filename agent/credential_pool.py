@@ -32,6 +32,7 @@ from agent.credential_persistence import (
 )
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth_oauth_grants import owned_profile_reads_root_state, uses_single_use_refresh_grants
+from hermes_cli.auth_zai_kimi import KEY_ROUTED_BASE_URL_RESOLVERS, repair_kimi_pool_base_urls
 from hermes_cli.auth import (
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     PROVIDER_REGISTRY,
@@ -42,8 +43,6 @@ from hermes_cli.auth import (
     _load_auth_store,
     _load_provider_state,
     _load_provider_state_with_source,
-    _resolve_kimi_base_url,
-    _resolve_zai_base_url,
     _same_path,
     _save_auth_store,
     _save_provider_state,
@@ -2722,13 +2721,6 @@ def _env_payload(*, env_var: str, token: str, base_url: str) -> dict[str, Any]:
     return payload
 
 
-# Region-specific endpoints inferred from the key itself.
-_ENV_BASE_URL_RESOLVERS = {
-    "kimi-coding": _resolve_kimi_base_url,
-    "zai": _resolve_zai_base_url,
-}
-
-
 def _env_key_var_candidates(env_vars: list[str], entries: list[PooledCredential]) -> list[str]:
     """*env_vars*, their numbered siblings, and the ``env:VAR`` names already persisted.
 
@@ -2786,7 +2778,7 @@ def _seed_from_env(provider: str, entries: list[PooledCredential]) -> tuple[bool
         env_vars = ["ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]
     env_vars = _env_key_var_candidates(env_vars, entries)
 
-    resolve_base_url = _ENV_BASE_URL_RESOLVERS.get(provider)
+    resolve_base_url = KEY_ROUTED_BASE_URL_RESOLVERS.get(provider)
     for env_var in env_vars:
         token = get_env_prefer_dotenv(env_var)
         if not token:
@@ -2888,6 +2880,7 @@ def load_pool(provider: str) -> CredentialPool:
         for payload in raw_entries
     )
     entries = [PooledCredential.from_dict(provider, payload) for payload in raw_entries]
+    repair_kimi_pool_base_urls(provider, entries)
     raw_needs_auth_normalization = any(
         isinstance(payload, dict)
         and _normalize_pool_auth_type(

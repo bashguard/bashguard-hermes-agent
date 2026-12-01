@@ -152,6 +152,32 @@ def _resolve_zai_base_url(api_key: str, default_url: str, env_override: str) -> 
     return detected["base_url"]
 
 
+# Providers whose endpoint follows from the key: ``(api_key, registry_default, env_override) -> base_url``.
+# Every path that stores a key (env seeding, ``hermes auth add``) routes it through this table.
+KEY_ROUTED_BASE_URL_RESOLVERS = {
+    "kimi-coding": _resolve_kimi_base_url,
+    "kimi-coding-cn": _resolve_kimi_base_url,
+    "zai": _resolve_zai_base_url,
+}
+
+
+def repair_kimi_pool_base_urls(provider: str, entries: list) -> None:
+    """Re-route Kimi pool rows still stamped with the registry default (or no URL) by their key.
+
+    Rows written before key routing existed, or by ``hermes auth add``, keep Moonshot's URL forever,
+    and ``sk-kimi-`` keys 401 there (#5908). Any other stored URL is the user's choice and stays.
+    Z.AI rows are not repaired here: their endpoint needs a network probe.
+    """
+    from hermes_cli.auth import PROVIDER_REGISTRY, provider_env_base_url
+    pconfig = PROVIDER_REGISTRY.get(provider)
+    if pconfig is None or KEY_ROUTED_BASE_URL_RESOLVERS.get(provider) is not _resolve_kimi_base_url:
+        return
+    default_url = pconfig.inference_base_url
+    for entry in entries:
+        if str(entry.base_url or "").rstrip("/") in {"", default_url.rstrip("/")} and entry.access_token:
+            entry.base_url = _resolve_kimi_base_url(entry.access_token, default_url, provider_env_base_url(pconfig))
+
+
 def _normalize_lmstudio_runtime_base_url(base_url: str) -> str:
     """Return the OpenAI-compatible LM Studio runtime base URL.
 
