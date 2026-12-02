@@ -16,6 +16,7 @@ from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
+from hermes_cli import kanban_health
 from hermes_cli.kanban_output import _err, _fmt_ts, _print_json
 
 
@@ -215,15 +216,16 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
 
     def _on_tick(res):
         ready_pending = bool(res.skipped_unassigned) or _ready_queue_nonempty()
-        if ready_pending and not res.spawned:
-            health_state["bad_ticks"] += 1
-        else:
-            health_state["bad_ticks"] = 0
+        # A zero-spawn tick that the board explains as capped/guarded/nonspawnable
+        # is healthy idleness, not stuck — the counter itself only advances on
+        # unexplained or actionable zero-spawn ticks (kanban_health.next_bad_ticks).
+        health_state["bad_ticks"] = kanban_health.next_bad_ticks(
+            health_state["bad_ticks"], [res], ready_pending)
         # Warn once per HEALTH_WINDOW bad ticks, at most every 5 minutes.
         if health_state["bad_ticks"] >= HEALTH_WINDOW:
             now = int(time.time())
             if now - health_state["last_warn_at"] >= 300:
-                held = kbd.describe_suppression([res])
+                held = kanban_health.describe_suppression([res])
                 held = f" Last tick held back: {held}." if held else ""
                 print(
                     f"[{_fmt_ts(now)}] WARN dispatcher stuck: ready queue non-empty for "
