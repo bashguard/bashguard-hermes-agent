@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import json
+import logging
 import os
 import subprocess
 import shutil
@@ -431,24 +432,64 @@ def test_dashboard_reclaim_of_active_review_preserves_review_phase(client):
         assert next_review is not None
 
 # ---------------------------------------------------------------------------
-# DELETE /tasks/:id
+# DELETE /tasks/:id — archived-first guard + audit trail
 # ---------------------------------------------------------------------------
 
-def test_delete_task(client):
+def test_delete_task_requires_archived(client):
     t = client.post("/api/plugins/kanban/tasks", json={"title": "to-delete"}).json()["task"]
     r = client.delete(f"/api/plugins/kanban/tasks/{t['id']}")
-    assert r.status_code == 200
+    assert r.status_code == 409
+    assert "archived" in r.json()["detail"]
+
+    # The refused delete touched nothing: row intact, no audit row.
+    with kbc.connect() as conn:
+        row = conn.execute("SELECT status FROM tasks WHERE id = ?", (t["id"],)).fetchone()
+        assert row is not None and row[0] in ("todo", "ready")
+        assert conn.execute("SELECT COUNT(*) FROM task_delete_audit").fetchone()[0] == 0
+
+
+def test_delete_task_archived_then_delete(client):
+    """Archive -> delete succeeds; the audit row outlives the rows it describes,
+    and the vanished row is gone (board + detail) the way the old test expected."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "to-delete"}).json()["task"]
+    with kbc.connect() as conn:
+        assert kb.archive_task(conn, t["id"]) is True
+
+    r = client.delete(f"/api/plugins/kanban/tasks/{t['id']}")
+    assert r.status_code == 200, r.text
     assert r.json()["deleted"] is True
     assert r.json()["task_id"] == t["id"]
+    audit_id = r.json()["audit_id"]
 
-    # Gone from board
+    # Gone from board / detail / every related table...
     board = client.get("/api/plugins/kanban/board").json()
     all_ids = [tt["id"] for col in board["columns"] for tt in col["tasks"]]
     assert t["id"] not in all_ids
+    assert client.get(f"/api/plugins/kanban/tasks/{t['id']}").status_code == 404
+    with kbc.connect() as conn:
+        assert conn.execute("SELECT 1 FROM task_events WHERE task_id = ?", (t["id"],)).fetchone() is None
+        # ...but the audit row survives, describing the deletion.
+        row = conn.execute(
+            "SELECT task_id, board, status, deleted_at FROM task_delete_audit WHERE id = ?",
+            (audit_id,),
+        ).fetchone()
+        assert row is not None
+        assert row[0] == t["id"] and row[1] == "default" and row[2] == "archived" and row[3] > 0
 
-    # Gone from detail
-    r = client.get(f"/api/plugins/kanban/tasks/{t['id']}")
-    assert r.status_code == 404
+
+def test_delete_task_unknown_id(client):
+    assert client.delete("/api/plugins/kanban/tasks/t_ffffffff").status_code == 404
+
+
+def test_delete_is_access_logged(client, caplog):
+    """Every kanban DELETE lands in the log with an attributed actor — even a
+    delete of a missing task (the point of the audit is attribution, not success)."""
+    with caplog.at_level(logging.INFO, logger="hermes_dashboard_plugin_kanban_test"):
+        assert client.delete("/api/plugins/kanban/tasks/t_noooope").status_code == 404
+    assert any(
+        "dashboard DELETE" in rec.getMessage() and "actor=" in rec.getMessage()
+        for rec in caplog.records
+    )
 
 # ---------------------------------------------------------------------------
 # Comments + Links

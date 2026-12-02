@@ -981,6 +981,20 @@ CREATE INDEX IF NOT EXISTS idx_runs_task             ON task_runs(task_id, start
 CREATE INDEX IF NOT EXISTS idx_runs_status           ON task_runs(status);
 CREATE INDEX IF NOT EXISTS idx_attachments_task      ON task_attachments(task_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_notify_task           ON kanban_notify_subs(task_id);
+
+-- Deletion audit trail: a hard delete wipes the task row and every event that
+-- could explain the deletion, so the audit lives in its own table that the
+-- delete path writes to BEFORE (and in the same txn as) removing the task.
+-- ``actor`` is the dashboard identity (session display name, else client host).
+CREATE TABLE IF NOT EXISTS task_delete_audit (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id     TEXT NOT NULL,
+    board       TEXT,
+    status      TEXT,
+    actor       TEXT,
+    deleted_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_delete_audit_task ON task_delete_audit(task_id);
 """
 
 
@@ -3808,6 +3822,46 @@ def delete_archived_task(conn: sqlite3.Connection, task_id: str) -> bool:
         _delete_task_relations(conn, task_id)
         cur = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         return cur.rowcount == 1
+
+
+def record_delete_audit(
+    conn: sqlite3.Connection, task_id: str, *, board: Optional[str],
+    status: Optional[str], actor: Optional[str],
+) -> int:
+    """Insert a ``task_delete_audit`` row inside the caller's txn; returns the audit id.
+
+    Lives in its own table because the row it describes is about to be gone —
+    task_events would be deleted with the task, taking the audit story with it.
+    """
+    cur = conn.execute(
+        "INSERT INTO task_delete_audit (task_id, board, status, actor, deleted_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (task_id, board, status, actor, int(time.time())),
+    )
+    return int(cur.lastrowid or 0)
+
+
+def delete_archived_task_with_audit(
+    conn: sqlite3.Connection, task_id: str, *,
+    board: Optional[str] = None, actor: Optional[str] = None,
+) -> Optional[int]:
+    """Guarded hard delete for the dashboard API: refuses (returns None) unless the
+    task is already ``archived``, then writes the audit row in the same txn, BEFORE
+    dropping the task and all related rows — a rollback would take the audit with
+    it, so the audit row exists exactly when the deletion happened.
+
+    Returns the audit id, or None when the task is missing or not archived.
+    """
+    with write_txn(conn):
+        status = _task_status(conn, task_id)
+        if status != "archived":
+            return None
+        audit_id = record_delete_audit(conn, task_id, board=board, status=status, actor=actor)
+        _delete_task_relations(conn, task_id)
+        cur = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        if cur.rowcount != 1:  # raced away mid-txn; the audit txn rolls back too
+            raise RuntimeError(f"task {task_id} vanished mid-delete")
+        return audit_id
 
 
 def delete_task(conn: sqlite3.Connection, task_id: str) -> bool:
