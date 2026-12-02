@@ -77,6 +77,27 @@ class _CatchUpPending(AuthorityRefusal):
     """The receipt's compression catch-up is committing in a worker; this restore is refused."""
 
 
+# Consecutive identical refusals tolerated before a session is parked as stuck. A sweep that keeps
+# restoring a receipt whose check can never pass (a deleted receipt row, an unrecoverable binding)
+# would otherwise log its WARN every tick forever: no backoff, no give-up, no alert.
+_REFUSAL_GIVE_UP = 12
+
+
+def _refusal_streaks(authority):
+    """Per-authority streaks of consecutive identical receipt refusals: ``sid -> (check, count)``.
+
+    Lives on the authority (profile-scoped, dropped by a restart) like ``_local_adoptions``."""
+    streaks = getattr(authority, '_local_refusal_streaks', None)
+    if streaks is None:
+        streaks = authority._local_refusal_streaks = {}
+    return streaks
+
+
+def clear_local_recovery_stuck(authority, sid):
+    """Operator action: forget *sid*'s parked state so its next restore is judged and logged again."""
+    getattr(authority, '_local_refusal_streaks', {}).pop(sid, None)
+
+
 def _stored_receipt(authority, sid):
     """*sid*'s stored creation receipt as a dict (``legacy_session_id`` only on an adopted legacy row)."""
     binding = authority_persistence(authority).bindings.receipt(sid)
@@ -212,6 +233,12 @@ def prepare_local_session(authority, sid, *, catch_up=True):
     coordinator, never adopted as an untracked write merely because this is a worker.
     """
     from gateway.session_policy import restore_policy
+    streak = getattr(authority, '_local_refusal_streaks', {}).get(sid)
+    if streak is not None and streak[1] >= _REFUSAL_GIVE_UP:
+        # Parked as stuck: this exact check has refused the receipt _REFUSAL_GIVE_UP times in a
+        # row and cannot pass without a change to the stored state. Stay silent and skip the read;
+        # clear_local_recovery_stuck (or a restart) resumes judging it.
+        raise _ReceiptRefused('storage_unavailable', detail=f'stuck: {streak[0]}')
     try:
         # The catch-up writes, so the receipt as stored must already be this owner's (#140060).
         receipt, source, route, entry = owned_receipt(authority, sid)
@@ -228,10 +255,24 @@ def prepare_local_session(authority, sid, *, catch_up=True):
         raise
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         # The client only sees the bounded code: gateway.log names the check that refused (#140099).
-        logging.getLogger(__name__).warning('Local session %s receipt refused: %s', sid, _refused_check(exc))
+        # Identical consecutive refusals are bounded: the first logs, the give-up logs the park,
+        # everything between and after stays silent — a sweep must not spam this forever.
+        check = _refused_check(exc)
+        streaks = _refusal_streaks(authority)
+        previous = streaks.get(sid)
+        count = previous[1] + 1 if previous is not None and previous[0] == check else 1
+        streaks[sid] = (check, count)
+        log = logging.getLogger(__name__)
+        if count == 1:
+            log.warning('Local session %s receipt refused: %s', sid, check)
+        elif count == _REFUSAL_GIVE_UP:
+            log.warning('Local session %s recovery stuck: receipt refused %d identical times (%s); '
+                        'further restores stay silent until the check changes, the session recovers, '
+                        'or clear_local_recovery_stuck is called', sid, count, check)
         if isinstance(exc, AuthorityRefusal):
             raise _ReceiptRefused(exc.reason, field=exc.field, detail=exc.detail) from exc
         raise _ReceiptRefused('storage_unavailable') from exc
+    getattr(authority, '_local_refusal_streaks', {}).pop(sid, None)  # a pass that serves clears the streak
     return receipt, source, route, entry, policy
 
 

@@ -9,8 +9,10 @@ from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
-# Seconds before each re-preparation after a refused publication; the last one repeats.
+# Seconds before each re-preparation after a refused publication. Past the table the delay doubles
+# to ``_REPREPARE_DELAY_CAP_S``: a permanently hot store is rescanned at the cap, not every 5s.
 _REPREPARE_DELAYS = (0, 0.5, 2, 5)
+_REPREPARE_DELAY_CAP_S = 300.0
 
 
 def _route_snapshot(store, route):
@@ -183,11 +185,15 @@ async def recover_local_sessions_async(authority, *, schedule=False, initial=Fal
             if _publish(authority, bundle, before, adapter, previous_closes, viewers, schedule):
                 return
             # Route churn or a held store lock: re-prepare, paced so a hot store is not rescanned
-            # back to back. Never give up; a dropped pass would strand queued local input.
-            delay = _REPREPARE_DELAYS[min(attempt, len(_REPREPARE_DELAYS) - 1)]
+            # back to back. Never give up; a dropped pass would strand queued local input — but the
+            # pace backs off exponentially to a cap so a permanently hot store costs one rescan per
+            # _REPREPARE_DELAY_CAP_S, not one every 5s forever.
+            delay = (_REPREPARE_DELAYS[attempt] if attempt < len(_REPREPARE_DELAYS) else
+                     min(_REPREPARE_DELAYS[-1] * 2 ** (attempt - len(_REPREPARE_DELAYS) + 1), _REPREPARE_DELAY_CAP_S))
             attempt += 1
             if attempt == len(_REPREPARE_DELAYS):
                 logger.warning('Local startup recovery for %s re-prepared %d times (routes kept changing); '
-                               'retrying every %.0fs', authority.profile_id, attempt, delay)
+                               'retrying with exponential backoff capped at %.0fs',
+                               authority.profile_id, attempt, _REPREPARE_DELAY_CAP_S)
             if delay:
                 await asyncio.sleep(delay)
