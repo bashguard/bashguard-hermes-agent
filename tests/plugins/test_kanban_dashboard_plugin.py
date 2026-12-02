@@ -477,6 +477,21 @@ def test_delete_task_archived_then_delete(client):
         assert row[0] == t["id"] and row[1] == "default" and row[2] == "archived" and row[3] > 0
 
 
+def test_delete_running_task_refused(client):
+    """The exact incident: a card under a live worker must not be deletable —
+    DELETE mid-run (409) leaves the row, the run, and the worker's status intact."""
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "running", "assignee": "worker"}).json()["task"]
+    with kbc.connect() as conn:
+        assert kb.claim_task(conn, t["id"], claimer="test:1") is not None
+    r = client.delete(f"/api/plugins/kanban/tasks/{t['id']}")
+    assert r.status_code == 409
+    assert "archived" in r.json()["detail"]
+    with kbc.connect() as conn:
+        row = conn.execute("SELECT status FROM tasks WHERE id = ?", (t["id"],)).fetchone()
+        assert row is not None and row[0] == "running"
+        assert conn.execute("SELECT COUNT(*) FROM task_delete_audit").fetchone()[0] == 0
+
+
 def test_delete_task_unknown_id(client):
     assert client.delete("/api/plugins/kanban/tasks/t_ffffffff").status_code == 404
 
