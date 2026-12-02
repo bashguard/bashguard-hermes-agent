@@ -114,6 +114,14 @@ VALID_BLOCK_KINDS = {"dependency", "needs_input", "capability", "transient"}
 # Same-reason block -> unblock -> re-block cycles before routing to ``triage``.
 # Counts unblock recurrences, NOT dispatcher failures (``DEFAULT_FAILURE_LIMIT``).
 BLOCK_RECURRENCE_LIMIT = 2
+
+# Spawn-death classification (see ``block_task``). A block event carrying
+# neither reason nor kind is the signature of a sweep recording a worker that
+# died at spawn before ever executing a call — infra, not a decision owed.
+# Such a block is recorded as a ``transient`` event with this reason instead of
+# a null block: the card is left retryable, the block-loop breaker is never
+# fed, and no ``blocked``/``block_loop_detected`` event pages the operator.
+SPAWN_FAILURE_REASON = "spawn-failure"
 VALID_WORKSPACE_KINDS = {"scratch", "worktree", "dir"}
 
 
@@ -3098,15 +3106,41 @@ def block_task(
     audit event is appended, while status, failure evidence and the terminal
     runs stay exactly as the breaker left them. A typed block, a card with a
     live run, or a kind-less call on a blocked card are still refused.
+
+    A block with *neither* reason *nor* kind is the sweep signature of a worker
+    that died at spawn before ever executing a call (see
+    :data:`SPAWN_FAILURE_REASON`). It is recorded as a ``transient`` event
+    instead of a null block: the card is left retryable (status untouched), the
+    block-loop breaker is never fed, and no ``blocked``/``block_loop_detected``
+    event pages the operator over a decision nobody owes. An explicit
+    ``kind='transient'``/``reason='spawn-failure'`` takes the same path.
     """
     if kind is not None and kind not in VALID_BLOCK_KINDS:
         raise ValueError(f"block kind must be one of {sorted(VALID_BLOCK_KINDS)} or None")
     with write_txn(conn):
         cur_row = conn.execute(
-            "SELECT status, block_kind, block_recurrences FROM tasks WHERE id = ?", (task_id,),
+            "SELECT status, block_kind, block_recurrences, current_run_id FROM tasks WHERE id = ?",
+            (task_id,),
         ).fetchone()
         if cur_row is None:
             return False
+        if (reason is None and kind is None) or (
+            kind == "transient" and reason == SPAWN_FAILURE_REASON
+        ):
+            # Spawn-death classification (see docstring): leave the card where
+            # it is — blocked (parked by a real decision) and terminal statuses
+            # never re-record the sweep.
+            if cur_row["status"] not in ("ready", "running", "todo"):
+                return False
+            if expected_run_id is not None and int(
+                _row_get(cur_row, "current_run_id") or 0
+            ) != int(expected_run_id):
+                return False
+            _append_event(conn, task_id, "transient", {
+                "kind": "transient", "reason": SPAWN_FAILURE_REASON,
+                "spawn_death": True, "source_status": cur_row["status"],
+            })
+            return True
         # The breaker (``_record_task_failure``) parks cards ``blocked`` with no
         # ``block_kind`` and no ``blocked`` event -- the policy is the
         # supervisor's, not the kernel's -- but the transition guard below only
