@@ -624,6 +624,41 @@ def test_notifier_delivers_block_loop_detected_triage_ping(tmp_path, monkeypatch
     assert remaining == []
 
 
+def test_notifier_silent_on_spawn_death_transient_event(tmp_path, monkeypatch):
+    """A spawn-death sweep must NOT page the operator.
+
+    The sweep event kind is ``transient`` — deliberately outside
+    TERMINAL_KINDS (nothing to deliver) and _WAKE_KINDS (no "needs
+    attention" wake). A subscriber watching a card whose worker died at
+    spawn sees zero messages; only real decisions (blocked / triage) page.
+    """
+    from gateway import kanban_watchers_notifier as kbn_mod
+
+    assert "transient" not in kbn_mod.TERMINAL_KINDS
+    assert "transient" not in kbn_mod._WAKE_KINDS
+
+    db_path = tmp_path / "spawn-death.db"
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(db_path))
+    kb.init_db()
+
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="spawn dies", assignee="worker")
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="chat-1")
+        # The sweep, twice: recorded as transient events, never blocked.
+        assert kb.block_task(conn, tid) is True
+        assert kb.block_task(conn, tid) is True
+    finally:
+        conn.close()
+
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+
+    asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert adapter.sent == [], "spawn-death transient events must not page anyone"
+
+
 # ---------------------------------------------------------------------------
 # #111125 — a repeated-block circuit breaker establishes that orchestration
 # attention is needed, NOT that a human decision exists. The formatter must

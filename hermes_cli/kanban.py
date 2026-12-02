@@ -990,6 +990,10 @@ def _cmd_block(args: argparse.Namespace) -> int:
             # Report where it landed: dependency blocks -> todo, tripped unblock-loop breaker -> triage.
             landed = kb.get_task(conn, tid)
             where = landed.status if landed else "blocked"
+            if where in ("ready", "running", "todo") and not (reason or kind):
+                # Spawn-death classification (block_task): the null block was
+                # recorded as a transient event; the card stays retryable.
+                return f"{tid} → {where} (spawn-death recorded as transient — retryable, no page)"
             if where == "todo":
                 return f"{tid} → todo (dependency wait){suffix}"
             if kind == "dependency" and where == "blocked":
