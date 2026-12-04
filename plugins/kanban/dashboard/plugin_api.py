@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from fastapi import (
-    APIRouter, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect, status as http_status)
+    APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status as http_status)
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -138,6 +138,24 @@ def _require_ok(ok: bool) -> None:
     """404 when a kanban_db mutator reports the task vanished mid-request."""
     if not ok:
         raise HTTPException(status_code=404, detail="task not found")
+
+
+def _request_actor(request: Request) -> str:
+    """Best-effort attribution for audit / access-log rows: an authenticated
+    session identity when the dashboard auth middleware set one, else the client host."""
+    session = getattr(request.state, "session", None)
+    if session is not None:
+        return str(getattr(session, "display_name", None) or getattr(session, "email", None) or "session")
+    return request.client.host if request.client is not None else "unknown"
+
+
+def _access_log_delete(request: Request) -> None:
+    """Access-log EVERY DELETE against this plugin — the board can't attribute its own
+    data-loss operations after the fact (rows and their events are gone with the task)."""
+    log.info(
+        "dashboard DELETE %s actor=%s query=%s",
+        request.url.path, _request_actor(request), request.url.query or "-",
+    )
 
 
 def _conflict(detail: str) -> HTTPException:
@@ -518,7 +536,7 @@ def download_attachment(attachment_id: int, board: Optional[str] = Query(None)):
         return FileResponse(path=str(stored), filename=att.filename, media_type=att.content_type or "application/octet-stream")
 
 
-@router.delete("/attachments/{attachment_id}")
+@router.delete("/attachments/{attachment_id}", dependencies=[Depends(_access_log_delete)])
 def remove_attachment(attachment_id: int, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn):
         if kanban_db.delete_attachment(conn, attachment_id) is None:
@@ -714,12 +732,29 @@ def update_task(task_id: str, payload: UpdateTaskBody, board: Optional[str] = Qu
         ) if updated else None}
 
 
-@router.delete("/tasks/{task_id}")
-def delete_task(task_id: str, board: Optional[str] = Query(None)):
+@router.delete("/tasks/{task_id}", dependencies=[Depends(_access_log_delete)])
+def delete_task(task_id: str, request: Request, board: Optional[str] = Query(None)):
+    """Hard-delete an ARCHIVED task through the dashboard API.
+
+    Refuses (409) anything not yet archived — data loss takes two deliberate
+    actions, mirroring the CLI purge and ``delete_archived_task`` — and writes a
+    ``task_delete_audit`` row in the same txn before the task (and its events)
+    vanish, so deletions stay attributable after the fact."""
     with _board_conn(board) as (board, conn):
-        if not kanban_db.delete_task(conn, task_id):
-            raise HTTPException(status_code=404, detail=f"task {task_id} not found")
-        return {"deleted": True, "task_id": task_id}
+        task = _require_task(conn, task_id)
+        if task.status != "archived":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"task {task_id} is {task.status!r}; only archived tasks can be "
+                    "deleted — archive it first"
+                ),
+            )
+        audit_id = kanban_db.delete_archived_task_with_audit(
+            conn, task_id, board=board or kanban_db.DEFAULT_BOARD, actor=_request_actor(request))
+        if audit_id is None:  # raced back to a non-archived state mid-request
+            raise HTTPException(status_code=409, detail=f"task {task_id} changed state mid-delete; refused")
+        return {"deleted": True, "task_id": task_id, "audit_id": audit_id}
 
 
 def _parents_blocking_ready(conn: sqlite3.Connection, task_id: str) -> list:
@@ -819,7 +854,7 @@ def add_link(payload: LinkBody, board: Optional[str] = Query(None)):
         return {"ok": True, "gated": gated}
 
 
-@router.delete("/links")
+@router.delete("/links", dependencies=[Depends(_access_log_delete)])
 def delete_link(parent_id: str = Query(...), child_id: str = Query(...), board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn):
         return {"ok": bool(kanban_db.unlink_tasks(conn, parent_id, child_id))}
@@ -1223,7 +1258,7 @@ def subscribe_home(task_id: str, platform: str, board: Optional[str] = Query(Non
         return {"ok": True, "task_id": task_id, "home_channel": home}
 
 
-@router.delete("/tasks/{task_id}/home-subscribe/{platform}")
+@router.delete("/tasks/{task_id}/home-subscribe/{platform}", dependencies=[Depends(_access_log_delete)])
 def unsubscribe_home(task_id: str, platform: str, board: Optional[str] = Query(None)):
     """Remove any notify subscription on *task_id* matching *platform*'s home."""
     home = _home_for_platform(platform, f"No home channel configured for platform {platform!r}.")
@@ -1475,7 +1510,7 @@ def rename_board(slug: str, payload: RenameBoardBody):
     return {"board": _annotate_board_meta(meta)}
 
 
-@router.delete("/boards/{slug}")
+@router.delete("/boards/{slug}", dependencies=[Depends(_access_log_delete)])
 def delete_board(slug: str, delete: bool = Query(False, description="Hard-delete instead of archive")):
     """Archive (default) or hard-delete a board."""
     with _value_error_400():
